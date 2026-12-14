@@ -1,0 +1,42 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return signedIn()
+        && firestore.get(
+          /databases/(default)/documents/users/$(request.auth.uid)
+        ).data.role == 'admin';
+    }
+
+    function ownsOrder(orderId) {
+      return signedIn()
+        && firestore.get(
+          /databases/(default)/documents/orders/$(orderId)
+        ).data.customerId == firestore.get(
+          /databases/(default)/documents/users/$(request.auth.uid)
+        ).data.customerId;
+    }
+
+    match /qris/{fileName} {
+      allow read: if true;
+      allow create, update: if isAdmin()
+        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png)');
+      allow delete: if isAdmin();
+    }
+
+    match /payment_proofs/{orderId}/{fileName} {
+      allow read: if isAdmin() || ownsOrder(orderId);
+      allow create: if (isAdmin() || ownsOrder(orderId))
+        && request.resource.size <= 1_500_000
+        && request.resource.contentType.matches('image/(jpeg|png)');
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+  }
+}

@@ -1,0 +1,138 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return signedIn()
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    function customerId() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.customerId;
+    }
+
+    function ownsCustomer(id) {
+      return signedIn() && customerId() == id;
+    }
+
+    match /users/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+
+    match /settings/qris {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isAdmin()
+        && request.resource.data.keys().hasOnly([
+          'downloadUrl',
+          'storagePath',
+          'fileName',
+          'contentType',
+          'updatedAt',
+          'updatedBy'
+        ])
+        && request.resource.data.updatedBy == request.auth.uid;
+      allow delete: if isAdmin();
+    }
+
+    match /settings/business {
+      allow get: if signedIn();
+      allow list: if false;
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /settings/dataSync {
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly([
+          'revision',
+          'demoDataCleared',
+          'updatedAt'
+        ])
+        && request.resource.data.revision is int;
+      allow create, update: if isAdmin()
+        && request.resource.data.keys().hasOnly([
+          'revision',
+          'migrationVersion',
+          'demoDataCleared',
+          'updatedAt'
+        ])
+        && request.resource.data.revision is int;
+      allow update: if signedIn()
+        && request.resource.data.keys().hasOnly([
+          'revision',
+          'migrationVersion',
+          'demoDataCleared',
+          'updatedAt'
+        ])
+        && request.resource.data.revision is int
+        && request.resource.data.get('migrationVersion', null)
+          == resource.data.get('migrationVersion', null);
+      allow delete: if isAdmin();
+    }
+
+    match /customers/{id} {
+      allow get: if isAdmin() || ownsCustomer(id);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin()
+        || (ownsCustomer(id)
+          && request.resource.data.id == id
+          && request.resource.data.keys().hasOnly([
+            'id',
+            'name',
+            'phone',
+            'address'
+          ]));
+      allow delete: if isAdmin();
+    }
+
+    match /services/{id} {
+      allow get, list: if signedIn();
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /orders/{id} {
+      allow get, list: if isAdmin() || ownsCustomer(resource.data.customerId);
+      allow create: if isAdmin()
+        || (ownsCustomer(request.resource.data.customerId)
+          && request.resource.data.id == id
+          && request.resource.data.paid == 0
+          && request.resource.data.status == 'Menunggu Konfirmasi'
+          && request.resource.data.paymentMethod in ['Tunai', 'QRIS']
+          && request.resource.data.payments is list
+          && request.resource.data.payments.size() == 0);
+      allow update: if (isAdmin()
+        && !request.resource.data.diff(resource.data).affectedKeys()
+          .hasAny(['paid', 'payments', 'paymentMethod', 'total']))
+        || (ownsCustomer(resource.data.customerId)
+          && request.resource.data.customerId == resource.data.customerId
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['paymentMethod', 'status', 'pickedAt'])
+          && request.resource.data.paid == resource.data.paid
+          && request.resource.data.payments == resource.data.payments
+          && request.resource.data.total == resource.data.total
+          && (
+            request.resource.data.paymentMethod in ['Tunai', 'QRIS']
+            || request.resource.data.paymentMethod == resource.data.paymentMethod
+          )
+          && (
+            request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['paymentMethod'])
+            || (
+              request.resource.data.diff(resource.data).affectedKeys()
+                .hasOnly(['status', 'pickedAt'])
+              && resource.data.status == 'Siap diambil'
+              && request.resource.data.status == 'Selesai'
+            )
+          ));
+      allow delete: if isAdmin();
+    }
+  }
+}
